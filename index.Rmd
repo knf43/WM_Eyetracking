@@ -1,0 +1,468 @@
+---
+title: "Working memory in the eye-tracking study"
+subtitle: "Second language learners at pre-test and the verb stress cue"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    self_contained: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.align = "center")
+library(tidyverse)
+library(here)
+library(knitr)
+options(knitr.kable.NA = "")
+```
+
+```{r analysis, include = FALSE}
+source(here("scripts", "02_models.R"))
+
+# numbers
+number <- function(x, digits = 2) {
+  x <- round(x, digits)
+  formatC(if_else(x == 0, 0, x), format = "f", digits = digits)
+}
+ms <- function(x) formatC(x, format = "f", digits = 0, big.mark = ",")
+p_value <- function(p) {
+  case_when(
+    p < .001 ~ "< .001",
+    p < .05 & round(p, 3) >= .05 ~ str_remove(formatC(floor(p * 1e4) / 1e4, format = "f", digits = 4), "^0"),
+    TRUE ~ str_remove(formatC(p, format = "f", digits = 3), "^0")
+  )
+}
+p_text <- function(p) if_else(p < .001, "*p* < .001", paste0("*p* = ", p_value(p)))
+bold_p <- function(p) if_else(p < .05, paste0("**", p_value(p), "**"), p_value(p))
+words <- function(x) {
+  if (length(x) < 2) return(paste(x))
+  paste0(paste(head(x, -1), collapse = ", "), " and ", tail(x, 1))
+}
+count_word <- function(n) {
+  if (n > 10) return(as.character(n))
+  c("none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")[n + 1]
+}
+was <- function(n) if (n == 1) "was" else "were"
+reliability_value <- function(x) number(pmax(x, 0))
+capitalize <- function(x) paste0(str_to_upper(str_sub(x, 1, 1)), str_sub(x, 2))
+
+# wording of each outcome
+wording <- tribble(
+  ~outcome,            ~subject,                                ~positive,       ~negative,
+  "Accuracy",          "Accuracy",                              "higher",        "lower",
+  "Reaction time",     "Reaction time",                         "longer",        "shorter",
+  "Prediction window", "The probability of a target fixation",  "higher",        "lower",
+  "Time course",       "The probability of a target fixation",  "higher",        "lower"
+)
+contrast_phrases <- c("Verb Stress" = "for oxytone verbs relative to paroxytone verbs")
+
+# values from the tables
+get_participants <- function(selected_study, column) {
+  participant_counts %>% filter(study == selected_study) %>% pull({{ column }})
+}
+get_condition <- function(selected_study, selected_outcome) {
+  outcomes %>% filter(study == selected_study, outcome == selected_outcome) %>% pull(condition)
+}
+get_effects <- function(selected_study, selected_test, selected_outcome) {
+  if (selected_outcome == "Time course") {
+    return(gamm_results %>% filter(test == selected_test) %>% mutate(se = NA_real_, lower = NA_real_, upper = NA_real_))
+  }
+  effects %>%
+    filter(study == selected_study, test == selected_test, outcome == selected_outcome) %>%
+    mutate(edf = 1)
+}
+statistics <- function(row) {
+  paste0(if (is.na(row$se)) "" else paste0("β = ", number(row$estimate, 3), ", "),
+         "χ²(", if (row$edf == 1) "1" else number(row$edf, 1), ") = ", number(row$chi_square), ", ", p_text(row$p))
+}
+term_label <- function(term, condition) {
+  recode(term, "(Intercept)" = "Intercept", condition_code = condition, memory = "Working Memory",
+         condition_memory = paste(condition, "× Working Memory"), proficiency = "Proficiency",
+         memory_proficiency = "Working Memory × Proficiency")
+}
+
+# three bullets for the working memory terms of one model
+memory_text <- function(selected_study, selected_outcome, selected_test = "pre") {
+  rows <- get_effects(selected_study, selected_test, selected_outcome)
+  condition <- if (selected_outcome == "Time course") "Verb Stress" else get_condition(selected_study, selected_outcome)
+  words_row <- filter(wording, outcome == selected_outcome)
+  lower_subject <- str_replace(words_row$subject, "^The", "the") %>% str_replace("^Accuracy", "accuracy") %>%
+    str_replace("^Reaction", "reaction")
+  direction <- function(row) if (row$estimate > 0) words_row$positive else words_row$negative
+  relation <- function(row) if (row$estimate > 0) "more positive" else "more negative"
+
+  memory <- filter(rows, term == "memory")
+  by_condition <- filter(rows, term == "condition_memory")
+  by_proficiency <- filter(rows, term == "memory_proficiency")
+
+  first <- if (memory$p < .05) {
+    paste0(words_row$subject, " was ", direction(memory), " with a higher working memory score (", statistics(memory), ").")
+  } else {
+    paste0(words_row$subject, " did not change significantly with the working memory score (", statistics(memory),
+           "). Numerically, it was ", direction(memory), " with a higher score.")
+  }
+  second <- paste0(
+    "The relation between the working memory score and ", lower_subject, " ",
+    if (by_condition$p < .05) "differed" else "did not differ significantly", " between the two conditions (",
+    statistics(by_condition), "). ", if (by_condition$p < .05) "It" else "Numerically, it", " was ",
+    relation(by_condition), " ", contrast_phrases[[condition]], "."
+  )
+  third <- if (nrow(by_proficiency) > 0) paste0(
+    "The relation between the working memory score and ", lower_subject, " ",
+    if (by_proficiency$p < .05) "changed" else "did not change significantly", " with proficiency (",
+    statistics(by_proficiency), "). ", if (by_proficiency$p < .05) "It" else "Numerically, it", " was ",
+    relation(by_proficiency), " at higher proficiency."
+  )
+  paste(c(
+    paste0("- **Working Memory.** ", first),
+    paste0("- **", condition, " × Working Memory.** ", second),
+    if (nrow(by_proficiency) > 0) paste0("- **Working Memory × Proficiency.** ", third)
+  ), collapse = "\n")
+}
+
+# all tests of the working memory terms
+memory_tests <- bind_rows(
+  effects %>% filter(term %in% score_terms),
+  gamm_results %>% filter(term %in% score_terms) %>% mutate(study = study_name, outcome = "Time course")
+) %>%
+  mutate(
+    condition = "Verb Stress",
+    label = term_label(term, condition),
+    description = paste0(label, " (", if_else(str_detect(outcome, "^[A-Z]{2}|^PrAN|^P600|^N400"), outcome, str_to_lower(outcome)), ")")
+  )
+
+summary_text <- function(selected_study, selected_test) {
+  rows <- filter(memory_tests, study == selected_study, test == selected_test)
+  significant <- filter(rows, p < .05)
+  paste0("of the ", nrow(rows), " tests of working memory, ", count_word(nrow(significant)), " ",
+         was(nrow(significant)), " significant",
+         if (nrow(significant) > 0) paste0(" (", words(significant$description), ")") else "")
+}
+
+outcome_order <- c("Time course", "Prediction window", "Accuracy", "Reaction time")
+
+memory_table <- function(selected_test, selected_study = study_name, caption) {
+  memory_tests %>%
+    filter(test == selected_test, study %in% selected_study) %>%
+    mutate(term = recode(term, memory = "Working Memory", condition_memory = "Condition × Working Memory",
+                         memory_proficiency = "Working Memory × Proficiency"),
+           value = bold_p(p)) %>%
+    select(study, outcome, condition, term, value) %>%
+    pivot_wider(names_from = term, values_from = value) %>%
+    arrange(factor(outcome, levels = outcome_order)) %>%
+    select(-study) %>%
+    rename(Measure = outcome, Condition = condition) %>%
+    kable(align = "llrrr", caption = caption)
+}
+
+descriptive_table <- function(selected_study, selected_test, caption) {
+  condition_means %>%
+    filter(study == selected_study, test == selected_test) %>%
+    inner_join(select(outcomes, study, outcome, unit), by = c("study", "outcome")) %>%
+    arrange(factor(outcome, levels = outcome_order), level) %>%
+    transmute(
+      Measure = paste0(outcome, " (", unit, ")"),
+      Condition = str_to_sentence(level),
+      Participants = participants,
+      Mean = case_when(unit == "ms" ~ ms(mean), unit == "%" ~ number(mean, 1), TRUE ~ number(mean, 2)),
+      SD = case_when(unit == "ms" ~ ms(sd), unit == "%" ~ number(sd, 1), TRUE ~ number(sd, 2))
+    ) %>%
+    kable(align = "llrrr", caption = caption)
+}
+
+effects_table <- function(selected_study, selected_test) {
+  effects %>%
+    filter(study == selected_study, test == selected_test) %>%
+    left_join(select(outcomes, study, outcome, condition), by = c("study", "outcome")) %>%
+    arrange(factor(outcome, levels = outcome_order)) %>%
+    transmute(
+      Measure = outcome,
+      Term = term_label(term, condition),
+      β = number(estimate, 3),
+      SE = number(se, 3),
+      `95% CI` = paste0("[", number(lower, 3), ", ", number(upper, 3), "]"),
+      `χ²(1)` = if_else(is.na(chi_square), "", number(chi_square)),
+      p = if_else(is.na(p), "", bold_p(p))
+    ) %>%
+    kable(align = "llrrrrr")
+}
+
+gamm_table <- function(selected_test) {
+  gamm_results %>%
+    filter(test == selected_test) %>%
+    transmute(
+      Term = term_label(term, "Verb Stress"),
+      `Mean over the window (log-odds)` = number(estimate, 3),
+      edf = number(edf, 1),
+      `χ²` = number(chi_square),
+      p = bold_p(p)
+    ) %>%
+    kable(align = "lrrrr")
+}
+
+correlation_text <- function(selected_study) {
+  row <- filter(score_correlations, study == selected_study)
+  paste0("*r* = ", str_replace(number(row$r), "0\\.", "."), ", ", p_text(row$p))
+}
+score_row <- function(selected_study, selected_score) {
+  filter(score_descriptives, study == selected_study, score == selected_score)
+}
+gamm_count <- function(selected_test, column) gamm_models %>% filter(test == selected_test) %>% pull({{ column }})
+window_lengths <- eyetracking_window %>% filter(test == "pre") %>% pull(window_length)
+
+# language use
+use_term_order <- c("use", "memory_use", "memory_proficiency")
+use_term_label <- function(term) {
+  recode(term, use = "Language Use", memory_use = "Working Memory × Language Use",
+         memory_proficiency = "Working Memory × Proficiency")
+}
+use_rows <- bind_rows(
+  use_effects %>%
+    transmute(study, outcome, term, estimate, se, statistic = paste0("χ²(1) = ", number(chi_square)), p),
+  gamm_use_results %>%
+    transmute(study = study_name, outcome = "Time course", term, estimate, se = NA_real_,
+              statistic = paste0("χ²(", number(edf, 1), ") = ", number(chi_square)), p)
+) %>%
+  filter(term %in% use_term_order) %>%
+  arrange(factor(outcome, levels = outcome_order), factor(term, levels = use_term_order))
+use_tests <- filter(use_rows, term %in% c("use", "memory_use"))
+use_wording <- wording
+use_statistics <- function(row) {
+  paste0(if (is.na(row$se)) "" else paste0("β = ", number(row$estimate, 3), ", "), row$statistic, ", ", p_text(row$p))
+}
+use_sentence <- function(row) {
+  words_row <- filter(use_wording, outcome == row$outcome)
+  lower_subject <- str_replace(words_row$subject, "^The", "the") %>% str_replace("^Accuracy", "accuracy") %>%
+    str_replace("^Reaction", "reaction") %>% str_replace("^Response", "response")
+  sentence <- if (row$term == "use") {
+    paste0(words_row$subject, " was ", if (row$estimate > 0) words_row$positive else words_row$negative,
+           " with more Spanish use (", use_statistics(row), ").")
+  } else if (row$term == "memory_use") {
+    paste0("The relation between the working memory score and ", lower_subject, " was ",
+           if (row$estimate > 0) "more positive" else "more negative", " with more Spanish use (",
+           use_statistics(row), ").")
+  } else {
+    paste0("The relation between the working memory score and ", lower_subject, " was ",
+           if (row$estimate > 0) "more positive" else "more negative", " at higher proficiency (",
+           use_statistics(row), ").")
+  }
+  paste0("- **", capitalize(str_to_lower(row$outcome)), ".** ", sentence)
+}
+use_bullets <- function(rows) {
+  if (nrow(rows) == 0) return("- None.")
+  paste(map_chr(seq_len(nrow(rows)), ~ use_sentence(rows[.x, ])), collapse = "\n")
+}
+use_count_text <- paste0(
+  capitalize(count_word(sum(use_tests$p < .05))), " of the ", nrow(use_tests),
+  " tests of Language Use and of Working Memory × Language Use ", was(sum(use_tests$p < .05)), " significant"
+)
+```
+
+This page tests whether working memory is related to the use of verb stress to predict the verb suffix in the second language (L2) learners of the eye-tracking study at pre-test.
+
+## Summary
+
+- The analyses include `r get_participants(study_name, analyzed)` learners with a working memory score (letter-number sequencing) and a proficiency score (LexTALE-Esp).
+- `r capitalize(summary_text(study_name, "pre"))`.
+- **Language use.** Each model was fitted again with Language Use and Working Memory × Language Use for the participants with a language use score. `r use_count_text`. The section "Language use" has the results.
+- With about 20 participants, these analyses can only detect a strong relation with working memory. A result that is not significant does not show that working memory has no effect.
+
+## Study and measures
+
+- **Eye-tracking study (Fall 2026).** L2 learners heard Spanish sentences with a paroxytone verb in the present tense (*busca*) or an oxytone verb in the past tense (*buscó*), and pressed a key to choose the tense. The words *presente* and *pasado* were on the left and right sides of the screen, and eye movements were recorded.
+- The analysis uses the pre-test, before any training.
+- **Time course of target fixations.** Fixations on the target word and the distractor word in 50 ms bins, from 200 ms before to 500 ms after the offset of the first syllable of the verb, as in Sagarra et al. (2024). A bin counts as a target fixation when more of its samples were on the target than on the distractor.
+- **Prediction window.** The word fixated from 200 ms after the first syllable offset to 200 ms after suffix onset. Fixations in this window can be based on the stress of the first syllable and cannot be based on the suffix. The window was `r number(min(window_lengths), 0)` to `r number(max(window_lengths), 0)` ms long (*M* = `r number(mean(window_lengths), 0)` ms), depending on the verb.
+- **Accuracy and reaction time.** The tense judgment, with reaction time from suffix onset to the key press, for correct responses from 200 to 5,000 ms.
+
+```{r table-verbs}
+eyetracking_verbs %>%
+  group_by(Verb = verb) %>%
+  summarise(
+    `First syllable ends at` = if_else(first(first_syllable_marker) == "word3_C3", "third consonant", "second consonant"),
+    `First syllable offset, paroxytone (ms)` = number(first_syllable_offset[stress == "paroxytone"], 0),
+    `First syllable offset, oxytone (ms)` = number(first_syllable_offset[stress == "oxytone"], 0),
+    `Prediction window, paroxytone (ms)` = number(window_length[stress == "paroxytone"], 0),
+    `Prediction window, oxytone (ms)` = number(window_length[stress == "oxytone"], 0)
+  ) %>%
+  kable(align = "llrrrr", caption = "The 16 verbs of the eye-tracking study. Times are from verb onset. The length of the prediction window is the time from the first syllable offset to suffix onset. The window of mandar is short because the /d/ after the /n/ is about 15 ms long (checked in the recordings).")
+```
+
+## Working memory and proficiency scores
+
+- **Working memory.** Working memory was measured with a letter-number sequencing task (maximum raw score 30), and the participants wrote their score in a form. A raw score of 0 or 1 is a floor score and is kept. Scores more than `r outlier_sd` standard deviations below the mean were outliers and were excluded`r if (nrow(outliers) > 0) paste0(" (", words(outliers$participant), ", with raw scores of ", words(outliers$raw_score), ")") else " (none)"`.
+- **Proficiency.** Proficiency was measured with the LexTALE-Esp, a test with 60 Spanish words and 30 nonwords. The score is the number of words accepted minus twice the number of nonwords accepted (from -60 to 60).
+- The correlation between the two scores was `r correlation_text(study_name)`.
+
+```{r table-participants}
+participant_counts %>%
+  transmute(
+    Group = study,
+    Participants = learners,
+    `Floor score` = floor_scores,
+    Outlier = outliers,
+    `No proficiency score` = no_proficiency,
+    `In the analysis` = analyzed
+  ) %>%
+  kable(align = "lrrrrr", caption = "Participants.")
+```
+
+```{r table-scores}
+score_descriptives %>%
+  transmute(
+    Group = study,
+    Score = recode(score, raw_score = "Letter-number sequencing raw score", lextale = "LexTALE-Esp score"),
+    Mean = number(mean, 1), SD = number(sd, 1), Minimum = minimum, Maximum = maximum
+  ) %>%
+  arrange(desc(Score)) %>%
+  kable(align = "llrrrr", caption = "Scores of the participants in the analysis.")
+```
+
+```{r figure-scores, fig.width = 4.5, fig.height = 3.5}
+figure_scores
+```
+
+## Analysis
+
+- Each measure was analyzed with one mixed-effects model on the single trials, linear for the log-transformed reaction times, and logistic for accuracy and for the prediction window (lme4 `r packageVersion("lme4")` in `r R.version.string`).
+- The fixed effects were Verb Stress (paroxytone = -0.5 and oxytone = 0.5), Working Memory, Proficiency, Verb Stress × Working Memory, and Working Memory × Proficiency.
+- Working Memory tests whether the measure changes with the working memory score over both conditions. Verb Stress × Working Memory tests whether the difference between oxytone and paroxytone verbs changes with the score. Working Memory × Proficiency tests whether the relation with working memory changes with proficiency.
+- Working Memory and Proficiency were standardized (*M* = 0, *SD* = 1), so each estimate is the change for one standard deviation of the score.
+- The models had random intercepts by participant and by item, and random slopes for the condition. When the fit was singular, the correlations were removed first and then the slope by item. The table at the end of the page lists the random effects of each model.
+- Each effect of the mixed-effects models was tested with a nested model comparison (likelihood ratio test, α = .05). The tests of working memory in each model were specified before the models were fitted, and the *p* values are not corrected. The 95% confidence intervals are Wald intervals.
+- The time course of target fixations was analyzed with a logistic generalized additive mixed model (GAMM; mgcv `r packageVersion("mgcv")`) with smooths over time for Verb Stress, Working Memory, Verb Stress × Working Memory, Proficiency, and Working Memory × Proficiency, random smooths by participant, random intercepts by item, and an AR1 error model for the bins of each trial.
+- Each model was fitted a second time for the participants with a language use score, with Language Use and Working Memory × Language Use added to the fixed effects (and to the smooths of the time course model). Language Use was standardized. The section "Language use" has these models.
+
+## Results
+
+### Time course of target fixations
+
+```{r figure-time-course, fig.width = 5.5, fig.height = 4, fig.cap = "Target fixations in 50 ms bins around the first syllable offset of the verb (solid vertical line). The dotted line is 200 ms after the offset, the time needed to plan and launch an eye movement. The ribbons are one standard error of the participant means."}
+figure_time_course
+```
+
+The model had `r ms(gamm_count("pre", observations))` bins from `r gamm_count("pre", trials)` trials of `r gamm_count("pre", participants)` participants.
+
+`r memory_text(study_name, "Time course")`
+
+### Prediction window
+
+`r memory_text(study_name, "Prediction window")`
+
+### Accuracy
+
+`r memory_text(study_name, "Accuracy")`
+
+### Reaction time
+
+`r memory_text(study_name, "Reaction time")`
+
+```{r figure-eyetracking, fig.width = 8, fig.height = 3.2, fig.cap = "Mean of each participant in each condition against the working memory score, L2 learners of the eye-tracking study at pre-test. The lines are linear fits."}
+figure_eyetracking
+```
+
+```{r table-eyetracking}
+descriptive_table(study_name, "pre", "L2 learners at pre-test. Means and standard deviations of the participant means.")
+```
+
+## Language use
+
+- In the background questionnaire, each participant reported the percentage of Spanish use at home, at work, with friends, and in the media. The language use score is the mean of the four percentages.
+- Each model of the previous sections was fitted again for the participants with a language use score, with Language Use and Working Memory × Language Use added. A positive estimate of Working Memory × Language Use means that the relation with working memory was more positive with more Spanish use.
+- `r use_count_text`.
+
+```{r table-use-scores}
+use_descriptives %>%
+  transmute(
+    Analyzed = participants,
+    `With a language use score` = with_use,
+    Mean = number(mean, 1),
+    SD = number(sd, 1),
+    Minimum = number(minimum, 1),
+    Maximum = number(maximum, 1),
+    `r with working memory` = number(memory_r),
+    `r with proficiency` = if_else(is.na(proficiency_r), "", number(proficiency_r))
+  ) %>%
+  kable(align = "rrrrrrrr", caption = "Language use score (percentage of Spanish use) of the analyzed participants, and its correlation with the letter-number sequencing raw score and the LexTALE-Esp score.")
+```
+
+Significant tests of Language Use and of Working Memory × Language Use.
+
+`r use_bullets(filter(use_tests, p < .05))`
+
+Working Memory × Proficiency in the models with language use, significant tests.
+
+`r use_bullets(filter(use_rows, term == "memory_proficiency", p < .05))`
+
+```{r table-use}
+use_rows %>%
+  transmute(
+    Measure = outcome,
+    Term = use_term_label(term),
+    β = number(estimate, 3),
+    SE = if_else(is.na(se), "", number(se, 3)),
+    Test = statistic,
+    p = bold_p(p)
+  ) %>%
+  kable(align = "llrrlr", caption = "Language Use, Working Memory × Language Use, and Working Memory × Proficiency in the models with language use. For the time course, the estimate is the mean of the smooth over the window in log-odds.")
+```
+
+## Consistency of the measures
+
+A relation with working memory can only be found for a measure that is consistent within a participant. The table has the split-half reliability of each measure at pre-test, from `r reliability_splits` random halves of the trials with the Spearman-Brown correction (1 is fully consistent, 0 is not consistent). "Overall" is the mean of the measure, and "Difference between conditions" is the difference between the two conditions.
+
+```{r table-reliability}
+reliabilities %>%
+  filter(test == "pre") %>%
+  arrange(factor(outcome, levels = outcome_order)) %>%
+  transmute(Measure = outcome, Overall = reliability_value(overall),
+            `Difference between conditions` = reliability_value(difference)) %>%
+  kable(align = "lrr", caption = "Split-half reliability at pre-test.")
+```
+
+## All models
+
+Estimates are in log-odds for accuracy and the prediction window, and in log ms for reaction time. The *p* values below .05 are in bold.
+
+```{r table-effects-eyetracking-pre}
+effects_table(study_name, "pre")
+```
+
+Time course model.
+
+```{r table-gamm-pre}
+gamm_table("pre")
+```
+
+### Observations and random effects
+
+```{r table-models}
+summaries %>%
+  arrange(factor(outcome, levels = outcome_order)) %>%
+  transmute(
+    Measure = outcome,
+    Observations = ms(observations),
+    Participants = participants,
+    Items = items,
+    `Random effects` = str_to_sentence(random_effects),
+    `Singular fit` = if_else(singular, "Yes", "No")
+  ) %>%
+  kable(align = "lrrrll")
+```
+
+Models with language use.
+
+```{r table-models-use}
+use_summaries %>%
+  arrange(factor(outcome, levels = outcome_order)) %>%
+  transmute(
+    Measure = outcome,
+    Observations = ms(observations),
+    Participants = participants,
+    Items = items,
+    `Random effects` = str_to_sentence(random_effects),
+    `Singular fit` = if_else(singular, "Yes", "No")
+  ) %>%
+  kable(align = "lrrrll")
+```
